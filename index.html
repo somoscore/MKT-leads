@@ -45,6 +45,19 @@ header {
 .header-title { font-size: 13px; font-weight: 300; color: var(--muted); letter-spacing: .12em; text-transform: uppercase; }
 .header-title strong { color: var(--white); font-weight: 500; }
 
+.login-overlay { position: fixed; inset: 0; z-index: 1000; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 1.5rem; }
+.login-overlay[hidden] { display: none; }
+.login-box { width: 100%; max-width: 380px; background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 2rem; }
+.login-box .logo-text { display: block; margin-bottom: .5rem; }
+.login-box h1 { font-size: 1.05rem; font-weight: 500; color: var(--text); margin: 0 0 1.25rem; }
+.login-box label { display: block; font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: .4rem; }
+.login-box input { width: 100%; box-sizing: border-box; background: var(--bg3); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font: inherit; padding: .7rem .8rem; }
+.login-box input:focus { outline: 2px solid var(--orange); outline-offset: 1px; }
+.login-box button { width: 100%; margin-top: 1rem; background: var(--orange); color: #fff; border: 0; border-radius: 8px; padding: .75rem; font: inherit; font-weight: 700; cursor: pointer; }
+.login-box button:disabled { opacity: .6; cursor: progress; }
+.login-error { min-height: 1.2em; margin-top: .75rem; font-size: .85rem; color: var(--red); }
+.btn-logout { margin-left: auto; background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; padding: .35rem .8rem; font: inherit; font-size: .8rem; cursor: pointer; }
+.btn-logout:hover { color: var(--text); border-color: var(--grey); }
 .top-tabs { display: flex; gap: 0; background: #111111; padding: 0 2.5rem; border-bottom: 1px solid var(--border); }
 .top-tab {
   background: transparent; border: none; color: var(--muted); font-family: var(--font);
@@ -292,7 +305,19 @@ footer span { color: var(--orange); font-weight: 700; }
     <div class="header-divider"></div>
     <div class="header-title"><strong>Seguimiento</strong> de Interesados · Marketing</div>
   </div>
+  <button class="btn-logout" id="btn-logout" type="button" onclick="cerrarSesion()">Cerrar sesión</button>
 </header>
+
+<div class="login-overlay" id="login-overlay" hidden>
+  <form class="login-box" id="login-form" autocomplete="on">
+    <span class="logo-text">CORE</span>
+    <h1>Seguimiento de Interesados · acceso restringido</h1>
+    <label for="login-clave">Contraseña</label>
+    <input type="password" id="login-clave" name="password" autocomplete="current-password" required>
+    <button type="submit" id="login-btn">Ingresar</button>
+    <div class="login-error" id="login-error" role="alert"></div>
+  </form>
+</div>
 
 <div class="top-tabs">
   <button class="top-tab active" id="tab-seguimiento" onclick="switchTopTab('seguimiento')">Seguimiento</button>
@@ -539,6 +564,75 @@ footer span { color: var(--orange); font-weight: 700; }
 const SHEET_URL = 'https://script.google.com/macros/s/AKfycbx0WsuHh56ERwS7f-jNLglUzmfHgbXWItsRB431R1vw0D8XBaJHsr4UDi8pXt1ruV8/exec';
 const STORAGE_KEY = 'core_marketing_selected_sedes_v1';
 const STARTROWS_KEY = 'core_marketing_startrows_v1';
+
+// ---------- Acceso ----------
+// Los datos solo los entrega el Apps Script si el pedido trae la contraseña correcta
+// (se valida del lado del servidor, en Acceso.gs). Acá solo la pedimos, la guardamos en
+// este navegador y la mandamos por POST con cada pedido, nunca en la URL.
+const CLAVE_KEY = 'core_marketing_clave_v1';
+function getClave(){ try { return localStorage.getItem(CLAVE_KEY) || ''; } catch(e){ return ''; } }
+function setClave(v){ try { localStorage.setItem(CLAVE_KEY, v); } catch(e){} }
+
+async function pedirAlServidor(payload, claveForzada){
+  const clave = claveForzada !== undefined ? claveForzada : getClave();
+  const res = await fetch(SHEET_URL, {
+    method: 'POST',
+    // text/plain evita el preflight CORS, que Apps Script no responde
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(Object.assign({}, payload, { clave }))
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const json = await res.json();
+  if (json.auth === false && claveForzada === undefined){
+    mostrarLogin(json.error || 'Tu sesión no es válida. Ingresá la contraseña de nuevo.');
+  }
+  return json;
+}
+
+function mostrarLogin(mensaje){
+  try { localStorage.removeItem(CLAVE_KEY); } catch(e){}
+  document.getElementById('login-error').textContent = mensaje || '';
+  document.getElementById('login-overlay').hidden = false;
+  setTimeout(() => document.getElementById('login-clave').focus(), 0);
+}
+
+// Cierra la sesión en este navegador: borra la contraseña guardada y también el caché
+// local de contactos (IndexedDB y filas de corte), para que no quede información en el equipo.
+async function cerrarSesion(){
+  try { localStorage.removeItem(CLAVE_KEY); localStorage.removeItem(STARTROWS_KEY); } catch(e){}
+  try {
+    await new Promise(resolve => {
+      const req = indexedDB.deleteDatabase(IDB_NAME);
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    });
+  } catch(e){}
+  location.reload();
+}
+
+document.getElementById('login-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const input = document.getElementById('login-clave');
+  const btn = document.getElementById('login-btn');
+  const err = document.getElementById('login-error');
+  btn.disabled = true;
+  err.textContent = '';
+  btn.textContent = 'Verificando…';
+  try {
+    const json = await pedirAlServidor({ tipo: 'login' }, input.value);
+    if (json.ok){
+      setClave(input.value);
+      input.value = '';
+      document.getElementById('login-overlay').hidden = true;
+    } else {
+      err.textContent = json.error || 'No se pudo ingresar.';
+    }
+  } catch(e){
+    err.textContent = 'No se pudo conectar: ' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Ingresar';
+  }
+});
 const HISTORICAL_KEY = 'core_marketing_historical_v1';
 // "Actualizar" siempre relee desde HOY - CUTOFF_WINDOW_DIAS en adelante (así detecta cambios
 // de estado en contactos de ese período, no solo filas nuevas). El histórico más viejo que
@@ -940,15 +1034,9 @@ async function syncFromSheet(mode){
   setStatus('<span class="spin"></span>&nbsp;' + msjInicial, '');
 
   try {
-    let url = SHEET_URL;
-    if (usarParcial){
-      url += (SHEET_URL.includes('?') ? '&' : '?') + 'starts=' + encodeURIComponent(JSON.stringify(stored.starts));
-    }
+    const payload = usarParcial ? { starts: stored.starts } : {};
     console.log('[SYNC] modo pedido:', mode, '| usarParcial:', usarParcial, '| stored.starts (primeras 5 sedes):', stored && stored.starts ? Object.fromEntries(Object.entries(stored.starts).slice(0,5)) : null);
-    console.log('[SYNC] URL completa:', url);
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const json = await res.json();
+    const json = await pedirAlServidor(payload);
     if (!json.ok) throw new Error(json.error || 'Respuesta inesperada');
     console.log('[SYNC] respuesta del servidor → modo:', json.modo, '| count:', json.count, '| sedesInfo (primeras 5):', json.sedesInfo ? Object.fromEntries(Object.entries(json.sedesInfo).slice(0,5)) : null);
     console.log('[SYNC] debugStartsRecibidos (primeras 5):', json.debugStartsRecibidos ? Object.fromEntries(Object.entries(json.debugStartsRecibidos).slice(0,5)) : null);
@@ -1569,10 +1657,7 @@ async function syncRespuestas(){
   btn.disabled = true;
   setRespStatus('<span class="spin"></span>&nbsp;Actualizando…', '');
   try {
-    const url = SHEET_URL + (SHEET_URL.includes('?') ? '&' : '?') + 'tipo=respuestas';
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const json = await res.json();
+    const json = await pedirAlServidor({ tipo: 'respuestas' });
     if (!json.ok) throw new Error(json.error || 'Respuesta inesperada');
     respHiddenIds.clear();
     respSelectedIds.clear();
@@ -2164,6 +2249,7 @@ document.getElementById('resp-search') && document.getElementById('resp-search')
 console.log('%cCORE · Seguimiento de Interesados — build 2026-09-10-v20 (favicon agregado)', 'color:#FF5C33;font-weight:bold');
 selectedSedes = loadSelectedSedes();
 renderOverview();
+if (!getClave()) mostrarLogin('');
 </script>
 
 </body>
